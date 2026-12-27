@@ -1,0 +1,7 @@
+Set-Content -Path app\requirements.txt -Encoding utf8 -Value @"
+fastapi==0.115.0
+uvicorn[standard]==0.30.6
+pydantic==2.9.2
+prometheus-client==0.21.0
+pillow==10.4.0
+"@

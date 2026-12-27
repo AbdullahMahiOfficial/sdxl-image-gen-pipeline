@@ -1,0 +1,18 @@
+Set-Content -Path .gitignore -Encoding utf8 -Value @"
+# Terraform
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/*.tfvars
+terraform/.terraform.lock.hcl
+
+# Python
+__pycache__/
+*.pyc
+.env
+venv/
+
+# OS / IDE
+.DS_Store
+.vscode/
+"@
