@@ -9,7 +9,32 @@ env:
   IMAGE_NAME: sdxl-image-gen-pipeline
 
 jobs:
-  build-and-deploy:
+  ci-validate:
+    name: CI - Validate & Docker Build Test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies & check syntax
+        run: |
+          pip install --no-cache-dir -r app/requirements.txt
+          python -m py_compile app/main.py
+
+      - name: Validate Docker image build
+        run: |
+          docker build -t ${{ env.IMAGE_NAME }}:ci-test .
+
+  cd-deploy:
+    name: CD - Deploy to Azure AKS (Manual)
+    needs: ci-validate
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
 
     steps:
@@ -19,29 +44,29 @@ jobs:
       - name: Azure Login
         uses: azure/login@v2
         with:
-          creds: \${{ secrets.AZURE_CREDENTIALS }}
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
 
       - name: Log in to Azure Container Registry
         run: |
-          az acr login --name \${{ secrets.ACR_NAME }}
+          az acr login --name ${{ secrets.ACR_NAME }}
 
       - name: Build and push Docker image
         run: |
-          IMAGE_TAG=\${{ secrets.ACR_LOGIN_SERVER }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
+          IMAGE_TAG=${{ secrets.ACR_LOGIN_SERVER }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
           IMAGE_LATEST=${{ secrets.ACR_LOGIN_SERVER }}/${{ env.IMAGE_NAME }}:latest
-          docker build -t $IMAGE_TAG -t$IMAGE_LATEST .
-          docker push \$IMAGE_TAG
-          docker push \$IMAGE_LATEST
+          docker build -t $IMAGE_TAG -t $IMAGE_LATEST .
+          docker push $IMAGE_TAG
+          docker push $IMAGE_LATEST
 
       - name: Set AKS context
         uses: azure/aks-set-context@v4
         with:
-          resource-group: \${{ secrets.AZURE_RG }}
-          cluster-name: \${{ secrets.AKS_CLUSTER_NAME }}
+          resource-group: ${{ secrets.AZURE_RG }}
+          cluster-name: ${{ secrets.AKS_CLUSTER_NAME }}
 
       - name: Deploy to AKS
         run: |
-          sed -i "s|sdxlacr2957.azurecr.io|\${{ secrets.ACR_LOGIN_SERVER }}|g" k8s/deployment.yaml
+          sed -i "s|sdxlacr2957.azurecr.io|${{ secrets.ACR_LOGIN_SERVER }}|g" k8s/deployment.yaml
           kubectl apply -f k8s/deployment.yaml
           kubectl apply -f k8s/service.yaml
           kubectl rollout restart deployment/sdxl-pipeline
