@@ -1,18 +1,41 @@
-Set-Content -Path .gitignore -Encoding utf8 -Value @"
+# Environment & Secrets (DB passwords, API keys, tokens)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+secrets/
+*secret*.yaml
+*credentials*.json
+
 # Terraform
 terraform/.terraform/
 terraform/*.tfstate
 terraform/*.tfstate.*
 terraform/*.tfvars
+terraform/*.tfvars.json
 terraform/.terraform.lock.hcl
+*.tfplan
 
 # Python
 __pycache__/
-*.pyc
-.env
+*.py[cod]
+*$py.class
 venv/
+.venv/
+
+# Docker / Local builds
+*.tar
+*.tar.gz
+
+# Kubernetes local configs
+kubeconfig
+*.kubeconfig
 
 # OS / IDE
 .DS_Store
+Thumbs.db
 .vscode/
-"@
+.idea/
