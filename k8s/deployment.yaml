@@ -1,0 +1,46 @@
+Set-Content -Path k8s\deployment.yaml -Encoding utf8 -Value @"
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sdxl-pipeline
+  labels:
+    app: sdxl-pipeline
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: sdxl-pipeline
+  template:
+    metadata:
+      labels:
+        app: sdxl-pipeline
+    spec:
+      containers:
+        - name: sdxl-api
+          image: YOUR_ACR_LOGIN_SERVER/sdxl-image-gen-pipeline:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8000
+          env:
+            - name: SDXL_MODE
+              value: "mock"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+"@

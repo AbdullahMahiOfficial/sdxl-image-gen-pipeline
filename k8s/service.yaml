@@ -1,0 +1,14 @@
+Set-Content -Path k8s\service.yaml -Encoding utf8 -Value @"
+apiVersion: v1
+kind: Service
+metadata:
+  name: sdxl-pipeline-svc
+spec:
+  type: LoadBalancer
+  selector:
+    app: sdxl-pipeline
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8000
+"@
