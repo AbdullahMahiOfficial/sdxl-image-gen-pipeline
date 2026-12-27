@@ -1,4 +1,3 @@
-Set-Content -Path terraform\main.tf -Encoding utf8 -Value @"
 resource "random_integer" "acr_suffix" {
   min = 1000
   max = 9999
@@ -40,4 +39,3 @@ resource "azurerm_role_assignment" "aks_acr_pull" {
   scope                            = azurerm_container_registry.acr.id
   skip_service_principal_aad_check = true
 }
-"@
