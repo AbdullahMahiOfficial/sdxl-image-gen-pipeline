@@ -205,10 +205,7 @@ def web_ui():
       gap: 12px;
       margin: 14px 0 18px 0;
     }
-    .actions {
-      display: flex;
-      gap: 10px;
-    }
+    .actions { display: flex; gap: 10px; }
     button {
       flex: 1;
       background: #38bdf8;
@@ -248,13 +245,10 @@ def web_ui():
       align-items: center;
       justify-content: center;
     }
-    .preview img {
-      max-width: 100%;
-      height: auto;
-      border-radius: 8px;
-      display: none;
-    }
+    .preview img { max-width: 100%; height: auto; border-radius: 8px; display: none; }
     .placeholder { color: #64748b; font-size: 13px; }
+    .links { margin-top: 16px; font-size: 12px; display: flex; gap: 16px; }
+    .links a { color: #38bdf8; text-decoration: none; }
     @media (max-width: 640px) {
       .grid { grid-template-columns: 1fr 1fr; }
     }
@@ -267,7 +261,7 @@ def web_ui():
     <div class="sub">Azure AKS &middot; Terraform &middot; FastAPI &middot; Prometheus &middot; sdxl.iit-ju.tech</div>
 
     <label for="prompt">Prompt</label>
-    <textarea id="prompt" rows="3" placeholder="A cute golden retriever puppy running on green grass, photorealistic">A coffee cup on a wooden table</textarea>
+    <textarea id="prompt" rows="3" placeholder="A futuristic cloud data center glowing in blue neon">A futuristic cloud data center glowing in blue neon</textarea>
 
     <div class="grid">
       <div>
@@ -305,6 +299,12 @@ def web_ui():
       <span class="placeholder" id="placeholder">Generated image will appear here.</span>
       <img id="resultImg" alt="Generated AI Image" />
     </div>
+
+    <div class="links">
+      <a href="/health">/health</a>
+      <a href="/metrics">/metrics</a>
+      <a href="/docs">/docs (Swagger API)</a>
+    </div>
   </div>
 
   <script>
@@ -339,8 +339,11 @@ def web_ui():
             steps: parseInt(document.getElementById("steps").value, 10) || 20
           })
         });
-        if (!res.ok) throw new Error("Request failed");
         const data = await res.json();
+        if (!res.ok) {
+          const msg = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail);
+          throw new Error(msg || "Request failed");
+        }
         lastImageUrl = "data:image/png;base64," + data.image_base64;
         img.src = lastImageUrl;
         img.style.display = "block";
@@ -356,7 +359,7 @@ def web_ui():
           " | Job ID: " + data.job_id.slice(0, 8) + "...";
       } catch (err) {
         status.style.color = "#f87171";
-        status.innerText = "Error generating image. Please try again.";
+        status.innerText = "Error: " + err.message;
         placeholder.innerText = "Generation failed.";
       } finally {
         btn.disabled = false;

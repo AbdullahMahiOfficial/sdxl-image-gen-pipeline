@@ -15,30 +15,27 @@ spec:
         app: sdxl-pipeline
     spec:
       containers:
-        - name: sdxl-api
-          image: sdxlacr2957.azurecr.io/sdxl-image-gen-pipeline:latest
+        - name: sdxl-pipeline
+          image: sdxlacrubcg.azurecr.io/sdxl-pipeline:latest
           imagePullPolicy: Always
           ports:
             - containerPort: 8000
-          env:
-            - name: SDXL_MODE
-              value: "mock"
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
           readinessProbe:
             httpGet:
               path: /health
               port: 8000
-            initialDelaySeconds: 5
+            initialDelaySeconds: 10
             periodSeconds: 10
           livenessProbe:
             httpGet:
               path: /health
               port: 8000
-            initialDelaySeconds: 10
-            periodSeconds: 20
-          resources:
-            requests:
-              cpu: "100m"
-              memory: "256Mi"
-            limits:
-              cpu: "500m"
-              memory: "512Mi"
+            initialDelaySeconds: 20
+            periodSeconds: 15

@@ -1,6 +1,7 @@
-resource "random_integer" "acr_suffix" {
-  min = 1000
-  max = 9999
+resource "random_string" "suffix" {
+  length  = 4
+  special = false
+  upper   = false
 }
 
 resource "azurerm_resource_group" "rg" {
@@ -9,7 +10,7 @@ resource "azurerm_resource_group" "rg" {
 }
 
 resource "azurerm_container_registry" "acr" {
-  name                = "sdxlacr${random_integer.acr_suffix.result}"
+  name                = "sdxlacr${random_string.suffix.result}"
   resource_group_name = azurerm_resource_group.rg.name
   location            = azurerm_resource_group.rg.location
   sku                 = "Basic"
@@ -17,15 +18,15 @@ resource "azurerm_container_registry" "acr" {
 }
 
 resource "azurerm_kubernetes_cluster" "aks" {
-  name                = var.cluster_name
+  name                = var.aks_cluster_name
   location            = azurerm_resource_group.rg.location
   resource_group_name = azurerm_resource_group.rg.name
-  dns_prefix          = var.cluster_name
+  dns_prefix          = "${var.aks_cluster_name}-dns"
 
   default_node_pool {
     name       = "system"
     node_count = 1
-    vm_size    = var.node_vm_size
+    vm_size    = "Standard_FX2ms_v2"
   }
 
   identity {
