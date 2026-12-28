@@ -1,5 +1,6 @@
 import base64
 import io
+import os
 import time
 import urllib.parse
 import uuid
@@ -15,8 +16,12 @@ from pydantic import BaseModel, Field
 app = FastAPI(
     title="SDXL Image Generation Pipeline",
     description="Cloud-native AI image generation service deployed on Azure AKS.",
-    version="2.0.0",
+    version="3.0.0",
 )
+
+# Optional Hugging Face API token for dedicated, rate-limit-free SDXL/FLUX inference
+HF_TOKEN = os.getenv("HF_TOKEN", "").strip()
+HF_MODEL = os.getenv("HF_MODEL", "black-forest-labs/FLUX.1-schnell")
 
 # Prometheus metrics
 JOBS_TOTAL = Counter(
@@ -31,7 +36,7 @@ GENERATION_SECONDS = Histogram(
 )
 ACTIVE_MODE_GPU = Gauge(
     "sdxl_active_mode_gpu",
-    "Whether the service is running on a dedicated GPU node (1) or CPU/API mode (0)",
+    "Whether the service is running on a dedicated GPU node (1) or API mode (0)",
 )
 ACTIVE_MODE_GPU.set(0)
 
@@ -47,84 +52,156 @@ class GenerateRequest(BaseModel):
     steps: int = Field(default=20, ge=1, le=100)
 
 
-def generate_fallback_image(prompt: str, width: int, height: int) -> bytes:
-    """Create a deterministic fallback image when the upstream AI API is unavailable."""
-    img = Image.new("RGB", (width, height), color=(15, 23, 42))
-    draw = ImageDraw.Draw(img)
-    draw.rectangle([12, 12, width - 12, height - 12], outline=(56, 189, 248), width=4)
-    draw.text((32, 40), "SDXL Pipeline (Fallback Mode)", fill=(56, 189, 248))
-    draw.text((32, 84), f"Prompt: {prompt[:64]}", fill=(241, 245, 249))
-    draw.text((32, 120), f"Resolution: {width}x{height}", fill=(148, 163, 184))
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    return buf.getvalue()
-
-
 def build_styled_prompt(prompt: str, style: str) -> str:
-    """Append style modifiers to guide visual output quality."""
+    """Append distinct style modifiers so every preset produces a unique visual look."""
     style_map = {
-        "photorealistic": "photorealistic, ultra detailed, natural lighting, 8k resolution, sharp focus",
-        "cinematic": "cinematic still, dramatic lighting, film grain, anamorphic lens, rich color grading",
-        "digital-art": "vibrant digital art, concept art, highly detailed, crisp composition",
-        "3d-render": "3d octane render, isometric lighting, soft shadows, glossy materials, high detail",
-        "anime": "high quality anime illustration, clean linework, expressive colors, studio quality",
+        "photorealistic": "photorealistic photograph, DSLR camera, ultra detailed, natural lighting, 8k resolution, sharp focus",
+        "cinematic": "cinematic movie still, dramatic lighting, shallow depth of field, anamorphic lens, film grain",
+        "digital-art": "vibrant modern digital art, concept art, clean brush strokes, highly detailed, crisp composition",
+        "3d-render": "3d octane render, Pixar-like smooth shading, studio lighting, soft shadows, glossy materials, high detail",
+        "anime": "high quality Japanese anime illustration, clean cel-shaded linework, vibrant expressive colors",
+        "cartoon": "playful 2d cartoon illustration, bold outlines, bright cheerful colors, stylized character design",
+        "80s-retro": "1980s retro synthwave aesthetic, vintage film look, neon magenta and cyan glow, nostalgic analog style",
+        "cyberpunk": "cyberpunk sci-fi aesthetic, rain-slicked surfaces, glowing neon signage, futuristic dark atmosphere",
+        "watercolor": "delicate watercolor painting on textured paper, soft pastel washes, artistic ink edges",
+        "minimalist": "clean minimalist design, simple geometric composition, soft neutral palette, ample negative space",
     }
     modifier = style_map.get(style, "")
     return f"{prompt}, {modifier}" if modifier else prompt
 
 
-def generate_live_ai_image(prompt: str, style: str, width: int, height: int) -> tuple[bytes, str]:
-    """Generate a live AI image via upstream FLUX/SDXL endpoint with safe fallback."""
-    final_prompt = build_styled_prompt(prompt, style)
+def brand_image(raw_bytes: bytes, width: int, height: int, crop_bottom: bool = False) -> bytes:
+    """Resize to target resolution, optionally crop watermark strip, and add custom brand tag."""
+    img = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+    if crop_bottom:
+        w, h = img.size
+        img = img.crop((0, 0, w, int(h * 0.94)))
+    img = img.resize((width, height), Image.Resampling.LANCZOS)
+
+    draw = ImageDraw.Draw(img, "RGBA")
+    tag = "sdxl.iit-ju.tech"
+    tag_w = len(tag) * 7 + 16
+    tag_h = 24
+    x0 = max(0, width - tag_w - 10)
+    y0 = max(0, height - tag_h - 10)
+    draw.rectangle([x0, y0, width - 10, height - 10], fill=(15, 23, 42, 175))
+    draw.text((x0 + 8, y0 + 6), tag, fill=(226, 232, 240, 230))
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def generate_via_huggingface(final_prompt: str, width: int, height: int) -> bytes:
+    """Generate image via Hugging Face Inference API when HF_TOKEN is configured."""
+    url = f"https://api-inference.huggingface.co/models/{HF_MODEL}"
+    headers = {
+        "Authorization": f"Bearer {HF_TOKEN}",
+        "Content-Type": "application/json",
+    }
+    payload = {"inputs": final_prompt}
+    resp = requests.post(url, headers=headers, json=payload, timeout=45)
+    content_type = resp.headers.get("content-type", "")
+    if resp.status_code == 200 and content_type.startswith("image"):
+        return brand_image(resp.content, width, height, crop_bottom=False)
+    raise RuntimeError(f"HF API HTTP {resp.status_code}: {resp.text[:160]}")
+
+
+def generate_via_pollinations(final_prompt: str, width: int, height: int) -> tuple[bytes, str]:
+    """Fallback server-side Pollinations call with fast timeout."""
     encoded_prompt = urllib.parse.quote(final_prompt)
+    req_height = min(2048, int(height * 1.07))
     seed = int(time.time() * 1000) % 1000000
     url = (
         f"https://image.pollinations.ai/prompt/{encoded_prompt}"
-        f"?width={width}&height={height}&seed={seed}&nologo=true&model=flux"
+        f"?width={width}&height={req_height}&seed={seed}&nologo=true&model=flux"
     )
-    try:
-        resp = requests.get(url, timeout=60)
-        if resp.status_code == 200 and resp.headers.get("content-type", "").startswith("image"):
-            img = Image.open(io.BytesIO(resp.content)).convert("RGB")
-            if img.size != (width, height):
-                img = img.resize((width, height), Image.Resampling.LANCZOS)
-            buf = io.BytesIO()
-            img.save(buf, format="PNG")
-            return buf.getvalue(), "live-ai"
-    except Exception:
-        pass
-
-    return generate_fallback_image(prompt, width, height), "mock-fallback"
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; SDXLPipeline/3.0)"}
+    resp = requests.get(url, headers=headers, timeout=20)
+    content_type = resp.headers.get("content-type", "")
+    if resp.status_code == 200 and content_type.startswith("image"):
+        return brand_image(resp.content, width, height, crop_bottom=True), url
+    raise RuntimeError(f"Pollinations HTTP {resp.status_code}")
 
 
 @app.post("/v1/generate")
 def generate_image(req: GenerateRequest):
     start = time.time()
     job_id = str(uuid.uuid4())
-
-    img_bytes, active_mode = generate_live_ai_image(
-        req.prompt, req.style, req.width, req.height
+    final_prompt = build_styled_prompt(req.prompt, req.style)
+    encoded_prompt = urllib.parse.quote(final_prompt)
+    seed = int(time.time() * 1000) % 1000000
+    direct_url = (
+        f"https://image.pollinations.ai/prompt/{encoded_prompt}"
+        f"?width={req.width}&height={req.height}&seed={seed}&nologo=true&model=flux"
     )
-    latency = round(time.time() - start, 3)
 
-    JOBS_TOTAL.labels(mode=active_mode, status="completed").inc()
-    GENERATION_SECONDS.labels(mode=active_mode).observe(latency)
+    # 1. Primary: Hugging Face Inference API (if HF_TOKEN is set)
+    if HF_TOKEN:
+        try:
+            img_bytes = generate_via_huggingface(final_prompt, req.width, req.height)
+            latency = round(time.time() - start, 3)
+            JOBS_TOTAL.labels(mode="hf-live-ai", status="completed").inc()
+            GENERATION_SECONDS.labels(mode="hf-live-ai").observe(latency)
+            result = {
+                "job_id": job_id,
+                "status": "completed",
+                "mode": "hf-live-ai",
+                "style": req.style,
+                "prompt": req.prompt,
+                "width": req.width,
+                "height": req.height,
+                "steps": req.steps,
+                "latency_seconds": latency,
+                "image_base64": base64.b64encode(img_bytes).decode("utf-8"),
+                "fallback_url": "",
+            }
+            JOBS[job_id] = result
+            return result
+        except Exception:
+            pass
 
-    img_b64 = base64.b64encode(img_bytes).decode("utf-8")
-    result = {
-        "job_id": job_id,
-        "status": "completed",
-        "mode": active_mode,
-        "style": req.style,
-        "prompt": req.prompt,
-        "width": req.width,
-        "height": req.height,
-        "steps": req.steps,
-        "latency_seconds": latency,
-        "image_base64": img_b64,
-    }
-    JOBS[job_id] = result
-    return result
+    # 2. Secondary: Server-side Pollinations fetch
+    try:
+        img_bytes, _ = generate_via_pollinations(final_prompt, req.width, req.height)
+        latency = round(time.time() - start, 3)
+        JOBS_TOTAL.labels(mode="live-ai", status="completed").inc()
+        GENERATION_SECONDS.labels(mode="live-ai").observe(latency)
+        result = {
+            "job_id": job_id,
+            "status": "completed",
+            "mode": "live-ai",
+            "style": req.style,
+            "prompt": req.prompt,
+            "width": req.width,
+            "height": req.height,
+            "steps": req.steps,
+            "latency_seconds": latency,
+            "image_base64": base64.b64encode(img_bytes).decode("utf-8"),
+            "fallback_url": "",
+        }
+        JOBS[job_id] = result
+        return result
+    except Exception:
+        # 3. Tertiary: Hand back direct client-side URL so browser renders using user's own IP
+        latency = round(time.time() - start, 3)
+        JOBS_TOTAL.labels(mode="edge-direct", status="completed").inc()
+        GENERATION_SECONDS.labels(mode="edge-direct").observe(latency)
+        result = {
+            "job_id": job_id,
+            "status": "completed",
+            "mode": "edge-direct",
+            "style": req.style,
+            "prompt": req.prompt,
+            "width": req.width,
+            "height": req.height,
+            "steps": req.steps,
+            "latency_seconds": latency,
+            "image_base64": "",
+            "fallback_url": direct_url,
+        }
+        JOBS[job_id] = result
+        return result
 
 
 @app.get("/v1/jobs/{job_id}")
@@ -136,7 +213,11 @@ def get_job(job_id: str):
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "mode": "live-ai-enabled"}
+    return {
+        "status": "ok",
+        "mode": "hf-live-ai" if HF_TOKEN else "hybrid-live-ai",
+        "hf_configured": bool(HF_TOKEN),
+    }
 
 
 @app.get("/metrics")
@@ -201,7 +282,7 @@ def web_ui():
     }
     .grid {
       display: grid;
-      grid-template-columns: 1.4fr 1fr 1fr 1fr;
+      grid-template-columns: 1.5fr 1fr 1fr 1fr;
       gap: 12px;
       margin: 14px 0 18px 0;
     }
@@ -244,6 +325,7 @@ def web_ui():
       display: flex;
       align-items: center;
       justify-content: center;
+      position: relative;
     }
     .preview img { max-width: 100%; height: auto; border-radius: 8px; display: none; }
     .placeholder { color: #64748b; font-size: 13px; }
@@ -256,12 +338,12 @@ def web_ui():
 </head>
 <body>
   <div class="card">
-    <div class="badge" id="modeBadge">MODE: LIVE AI (CPU-SAFE)</div>
+    <div class="badge" id="modeBadge">MODE: LIVE AI</div>
     <h1>SDXL Image Generation Pipeline</h1>
     <div class="sub">Azure AKS &middot; Terraform &middot; FastAPI &middot; Prometheus &middot; sdxl.iit-ju.tech</div>
 
     <label for="prompt">Prompt</label>
-    <textarea id="prompt" rows="3" placeholder="A futuristic cloud data center glowing in blue neon">A futuristic cloud data center glowing in blue neon</textarea>
+    <textarea id="prompt" rows="3" placeholder="A man standing in a neon city street">A man standing in a neon city street</textarea>
 
     <div class="grid">
       <div>
@@ -272,6 +354,11 @@ def web_ui():
           <option value="digital-art">Digital Art</option>
           <option value="3d-render">3D Render</option>
           <option value="anime">Anime</option>
+          <option value="cartoon">Cartoon</option>
+          <option value="80s-retro">80s Retro</option>
+          <option value="cyberpunk">Cyberpunk</option>
+          <option value="watercolor">Watercolor</option>
+          <option value="minimalist">Minimalist</option>
         </select>
       </div>
       <div>
@@ -297,7 +384,7 @@ def web_ui():
 
     <div class="preview">
       <span class="placeholder" id="placeholder">Generated image will appear here.</span>
-      <img id="resultImg" alt="Generated AI Image" />
+      <img id="resultImg" alt="Generated AI Image" crossorigin="anonymous" />
     </div>
 
     <div class="links">
@@ -322,10 +409,10 @@ def web_ui():
       btn.innerText = "Generating...";
       dlBtn.style.display = "none";
       status.style.color = "#fbbf24";
-      status.innerText = "Sending prompt to inference pipeline...";
+      status.innerText = "Rendering AI image...";
       img.style.display = "none";
       placeholder.style.display = "inline";
-      placeholder.innerText = "Rendering image, please wait...";
+      placeholder.innerText = "Generating image, please wait...";
 
       try {
         const res = await fetch("/v1/generate", {
@@ -339,16 +426,41 @@ def web_ui():
             steps: parseInt(document.getElementById("steps").value, 10) || 20
           })
         });
-        const data = await res.json();
+
+        const rawText = await res.text();
+        let data = null;
+        try {
+          data = JSON.parse(rawText);
+        } catch (parseErr) {
+          throw new Error("Gateway timeout (HTTP " + res.status + "). Please try again.");
+        }
+
         if (!res.ok) {
           const msg = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail);
           throw new Error(msg || "Request failed");
         }
-        lastImageUrl = "data:image/png;base64," + data.image_base64;
-        img.src = lastImageUrl;
-        img.style.display = "block";
-        placeholder.style.display = "none";
-        dlBtn.style.display = "inline-block";
+
+        if (data.image_base64) {
+          lastImageUrl = "data:image/png;base64," + data.image_base64;
+          img.src = lastImageUrl;
+          img.style.display = "block";
+          placeholder.style.display = "none";
+          dlBtn.style.display = "inline-block";
+        } else if (data.fallback_url) {
+          lastImageUrl = data.fallback_url;
+          img.onload = function () {
+            img.style.display = "block";
+            placeholder.style.display = "none";
+            dlBtn.style.display = "inline-block";
+          };
+          img.onerror = function () {
+            status.style.color = "#f87171";
+            status.innerText = "Upstream image provider busy. Please click Generate again.";
+            placeholder.innerText = "Could not load image from edge provider.";
+          };
+          img.src = data.fallback_url;
+        }
+
         badge.innerText = "MODE: " + data.mode.toUpperCase();
         status.style.color = "#34d399";
         status.innerText =
@@ -360,7 +472,7 @@ def web_ui():
       } catch (err) {
         status.style.color = "#f87171";
         status.innerText = "Error: " + err.message;
-        placeholder.innerText = "Generation failed.";
+        placeholder.innerText = "Generation failed. Please retry in a few seconds.";
       } finally {
         btn.disabled = false;
         btn.innerText = "Generate Image";
@@ -371,7 +483,8 @@ def web_ui():
       if (!lastImageUrl) return;
       const a = document.createElement("a");
       a.href = lastImageUrl;
-      a.download = "sdxl-generated.png";
+      a.download = "sdxl-iit-ju-generated.png";
+      a.target = "_blank";
       a.click();
     }
   </script>
